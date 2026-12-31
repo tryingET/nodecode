@@ -4828,6 +4828,25 @@ request."
       (is (null (probe-file (nlk::self-receipt-path))) "a lost election takes it")
       (is (null (nlk:decide-pristine)) "and the launch after loads the folder"))))
 
+(deftest a-serving-gateway-clears-the-death-marker-while-a-lost-election-keeps-it
+    (with-saved-globals ((nlk:*pristine* nil) (nlk::*pristine-reason* nil)))
+  ;; Two unrelated deaths separated by a clean serve must not add up to :HELD;
+  ;; a losing candidate never proved the folder serves, so it leaves failed.json alone.
+  (with-gateway-scratch (dir "death-marker-serve")
+    (let ((path (merge-pathnames "history.db" dir))
+          (nlk:*home* dir))
+      (nlk::write-death-marker "a-key" 1 "the self loaded under key a-key died before it served")
+      (nlk:write-self-receipt "a-key")
+      (with-lock-holder ((nlk::lock-path-for-store path))
+        (is (eq :lost (nle:serve-organism-candidate :store-path path))))
+      (is (null (probe-file (nlk::self-receipt-path))) "a lost election takes its receipt")
+      (is (eql 1 (nlk:json-value (nlk:read-death-marker) :integer "deaths")) "a lost election keeps failed.json")
+      (nlk:write-self-receipt "a-key")
+      (nlk:open-store :path path)
+      (nle:start-gateway :port 0 :operator-token "test-token" :workspace-captures nil)
+      (is (null (probe-file (nlk::self-receipt-path))) "a serving gateway takes its receipt")
+      (is (null (nlk:read-death-marker)) "a clean non-pristine serve clears failed.json"))))
+
 (deftest a-serve-that-loses-at-the-lock-leaves-the-operator-token-alone
     (with-temp-directory (dir "token-after-lock" :close-store t))
   ;; Shells started together on a fresh home each spawn a serve, and each
@@ -7084,6 +7103,32 @@ default target is PROVIDER/MODEL-ID, restored after."
           (is (null (nle::hand-failed-self)) "handed once")
           (nlk::write-death-marker "k1" 2 "twice")
           (is (eql 2 (nle::hand-failed-self)) "a new death is handed again")
+          (is (= 2 (length handed))))))))
+
+(deftest the-failed-self-is-handed-again-after-a-clean-serve-clears-the-marker (with-gateway-scratch (dir "hand-after-clear"))
+  ;; Once a clean non-pristine serve clears failed.json, a later pre-serve death
+  ;; starts back at count 1 and must be handed to the layer session again rather
+  ;; than colliding with the persisted count from the earlier death.
+  (let ((handed '())
+        (nlk:*home* dir))
+    (nlk:open-store :path (merge-pathnames "history.db" dir))
+    (with-temp-directory (cells "pristine-cells-clear")
+      (with-saved-globals ((nlk:*pristine* t) (nlk::*cells-directory* cells))
+        (with-stubbed-fdefinition (nle:submit (session-id prompt &rest keys)
+                                   (push (cons session-id prompt) handed)
+                                   nil)
+          (nlk::write-death-marker "k1" 1 "first pre-serve death")
+          (is (eql 1 (nle::hand-failed-self)) "first death is handed")
+          (is (null (nle::hand-failed-self)) "same death is not handed twice")
+          ;; A clean non-pristine serve clears the marker and its handed state.
+          (setf nlk:*pristine* nil)
+          (nle:start-gateway :port 0 :operator-token "test-token" :workspace-captures nil)
+          (is (null (nlk:read-death-marker)) "clean serve clears failed.json")
+          ;; A later pre-serve death starts again at count 1 and is handed once.
+          (setf nlk:*pristine* t)
+          (nlk::write-death-marker "k1" 1 "second pre-serve death after recovery")
+          (is (eql 1 (nle::hand-failed-self)) "later death at count 1 is handed again")
+          (is (null (nle::hand-failed-self)) "that later death is not handed twice")
           (is (= 2 (length handed))))))))
 
 (deftest the-failed-self-hand-on-lists-the-newest-generations-and-fits-one-message (with-temp-gateway (port))

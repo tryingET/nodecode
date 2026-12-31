@@ -1486,9 +1486,14 @@ pid that is gone is a self that died before serving."
                                         "at" (iso-now)))
   nil)
 
-(defun take-self-receipt ()
-  "This process serves: its receipt is no evidence of anything."
+(defun take-self-receipt (&key served)
+  "This process serves (SERVED non-NIL) or bowed out before serving: its
+receipt is no evidence of a death. Once a non-pristine launch serves, any
+prior death marker is cleared so unrelated deaths later do not add up to
+:HELD."
   (ignore-errors (delete-file (self-receipt-path)))
+  (when (and served (not *pristine*))
+    (ignore-errors (delete-file (death-marker-path))))
   nil)
 
 (defun read-death-marker ()

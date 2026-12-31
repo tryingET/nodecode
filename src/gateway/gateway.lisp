@@ -6003,7 +6003,9 @@ update poller and the folder's peripherals, TRIM as START-GATEWAY takes it.
   (nlk:note-boot-phase "launch-image-keeper")
   ;; This self serves: the receipt it left before its load (generation.lisp)
   ;; is no evidence of a death.
-  (nlk:take-self-receipt)
+  (nlk:take-self-receipt :served t)
+  (when (and (not nlk:*pristine*) (nlk:store-open-p))
+    (ignore-errors (nlk:session-state-put "gateway" "failed-self" "{}")))
   ;; The turns it picks up are dispatched behind the cells.
   (start-cells-behind-the-listener back :trim trim :resumable resumable)
   bound)
@@ -6482,15 +6484,22 @@ the self before it died before serving. Data, so a layer can reword it.")
   "Hand the model the floor it stands on, in the session `layer', once per
 death: this boot runs pristine because the self before it died before serving
 (generation.lisp DECIDE-PRISTINE). => the marker's count when handed, else NIL."
-  ;; The gateway's state `failed-self' keeps the count handed, so a boot that
+  ;; The gateway's state `failed-self' keeps the death handed, so a boot that
   ;; holds the floor hands nothing twice and a new death is handed again.
   (when (and nlk:*pristine* (nlk:store-open-p))
     (let* ((marker (nlk:read-death-marker))
            (deaths (and marker (json-value marker :integer "deaths")))
+           (key (and marker (json-value marker :string "key")))
+           (at (and marker (json-value marker :string "at")))
            (handed (ignore-errors
-                    (json-value (nlk:decode-json (nlk:session-state-get "gateway" "failed-self"))
-                                :integer "deaths"))))
-      (when (and deaths (not (eql deaths handed)))
+                    (nlk:decode-json (nlk:session-state-get "gateway" "failed-self"))))
+           (handed-deaths (and handed (json-value handed :integer "deaths")))
+           (handed-key (and handed (json-value handed :string "key")))
+           (handed-at (and handed (json-value handed :string "at")))
+           (already-handed (and (eql deaths handed-deaths)
+                                (or (null handed-key) (equal key handed-key))
+                                (or (null handed-at) (equal at handed-at)))))
+      (when (and deaths (not already-handed))
         (let ((folder (namestring (or nlk::*cells-directory* (nlk:home)))))
           (unless (nlk:session-exists-p "layer")
             (nlk:standby-session :id "layer" :cwd folder))
@@ -6503,5 +6512,7 @@ death: this boot runs pristine because the self before it died before serving
                           (nlk:generations :newest *failed-self-generations*))
                   :source "layer"))
         (nlk:session-state-put "gateway" "failed-self"
-                               (encode-json-object (json-object "deaths" deaths)))
+                               (encode-json-object (json-object "deaths" deaths
+                                                                :opt "key" key
+                                                                :opt "at" at)))
         deaths))))

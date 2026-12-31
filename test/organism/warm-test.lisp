@@ -674,6 +674,31 @@ exit 0
       (is (null (nlk:read-death-marker)))
       (is (not nlk:*pristine*)))))
 
+(deftest a-clean-serve-clears-the-death-marker-so-later-deaths-do-not-hold (with-warm-fixture (key root cache))
+  ;; Two unrelated deaths separated by a clean serve must not add up to :HELD;
+  ;; a pristine serve or a non-serving take leaves the marker intact.
+  (with-saved-globals ((nlk:*pristine* nil) (nlk::*pristine-reason* nil))
+    (flet ((dead-receipt ()
+             (write-temp-file (nlk::self-receipt-path 4000001)
+                              (nlk:encode-json-object (nlk:json-object "pid" 4000001 "key" key)))))
+      (dead-receipt)
+      (is (eq :death (nlk:decide-pristine)) "first death drops one launch to pristine")
+      (is (eql 1 (nlk:json-value (nlk:read-death-marker) :integer "deaths")))
+      (nlk:take-self-receipt :served t)
+      (is (eql 1 (nlk:json-value (nlk:read-death-marker) :integer "deaths")) "a pristine serve keeps the death count")
+      (setf nlk:*pristine* nil nlk::*pristine-reason* nil)
+      (is (null (nlk:decide-pristine)) "next launch retries the folder")
+      (nlk:take-self-receipt)
+      (is (eql 1 (nlk:json-value (nlk:read-death-marker) :integer "deaths")) "a non-serving take keeps the death count")
+      (nlk:boot-cells :spawn nil :receipt t)
+      (nlk:take-self-receipt :served t)
+      (is (null (nlk:read-death-marker)) "a clean non-pristine serve clears failed.json")
+      (dead-receipt)
+      (is (eq :death (nlk:decide-pristine)) "a later death starts again at one")
+      (is (eql 1 (nlk:json-value (nlk:read-death-marker) :integer "deaths")))
+      (setf nlk:*pristine* nil nlk::*pristine-reason* nil)
+      (is (null (nlk:decide-pristine)) "and does not hold the floor"))))
+
 ;;; A warm image runs from its cache file, so the kernel names that file as
 ;;; what it runs, never the release it descends from. That release reads as
 ;;; in use -- the installer keeps every release a process runs from or holds
